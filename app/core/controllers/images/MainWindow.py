@@ -28,7 +28,7 @@ from core.views.images.viewer.dialogs.ResultsFolderDialog import ResultsFolderDi
 from PySide6.QtWidgets import (QApplication, QMainWindow, QColorDialog, QFileDialog,
                                QMessageBox, QSizePolicy, QAbstractButton, QCheckBox, QProgressDialog, QMenu)
 from PySide6.QtCore import QThread, Slot, QSize, Qt, QUrl
-from PySide6.QtGui import QColor, QFont, QIcon, QDesktopServices
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QDesktopServices
 import qtawesome as qta
 import sys
 import platform
@@ -164,6 +164,12 @@ class MainWindow(TranslationMixin, QMainWindow, Ui_MainWindow):
             self.actionCommunityHelp.triggered.connect(self._open_community_help)
         if hasattr(self, 'actionYouTube_Channel'):
             self.actionYouTube_Channel.triggered.connect(self._open_youtube_channel)
+
+        if hasattr(self, 'menuHelp'):
+            self.menuHelp.addSeparator()
+            self.actionAbout = QAction(self.tr("About ADIAT..."), self)
+            self.actionAbout.triggered.connect(self._open_about)
+            self.menuHelp.addAction(self.actionAbout)
 
         self.algorithmComboBox.currentTextChanged.connect(self._algorithmComboBox_changed)
         self._algorithmComboBox_changed()
@@ -1773,6 +1779,33 @@ class MainWindow(TranslationMixin, QMainWindow, Ui_MainWindow):
                 self.tr("Error"),
                 self.tr("Failed to open YouTube Channel:\n{error}").format(error=str(e))
             )
+
+    def _open_about(self):
+        """Show the About / GPL v3 license dialog for ADIAT PL."""
+        html_body = self.tr(
+            "<h3>ADIAT PL {version}</h3>"
+            "<p><b>ADIAT &copy; TEXSAR, licencja GNU GPL v3. "
+            "Wersja polska zmieniona przez DronSztab (tłumaczenie, Termo Analiza, odczyt Autel IRX), "
+            "2026-11-21.</b></p>"
+            "<p><b>Zmiany DronSztab / OSP Żyrardów:</b><br>"
+            "&bull; polska lokalizacja interfejsu (translations/app_pl.ts),<br>"
+            "&bull; eksport Termo Analizy do paczek KML/KMZ,<br>"
+            "&bull; odczyt i poprawki parserów termowizji Autel IRX,<br>"
+            "&bull; dostosowanie pakietu instalacyjnego i dokumentacji budowania.</p>"
+            "<p><b>Kod źródłowy:</b><br>"
+            "panel DronSztab &rarr; ADIAT &rarr; Kod źródłowy<br>"
+            "<a href=\"https://github.com/krS1337/adiat-pl\">https://github.com/krS1337/adiat-pl</a></p>"
+            "<p>Pełny tekst licencji GNU GPL v3 znajduje się w pliku <code>LICENSE</code> w katalogu programu.</p>"
+        ).format(version=self.app_version)
+
+        msg = QMessageBox(self)
+        msg.setIcon(QMessageBox.Information)
+        msg.setWindowTitle(self.tr("About ADIAT"))
+        msg.setTextFormat(Qt.RichText)
+        msg.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        msg.setText(html_body)
+        msg.setStandardButtons(QMessageBox.Ok)
+        msg.exec()
 
     def showEvent(self, event):
         """

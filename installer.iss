@@ -33,6 +33,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "C:\ADIAT\automated-drone-image-analysis-tool\dist\ADIAT\ADIAT.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "C:\ADIAT\automated-drone-image-analysis-tool\dist\ADIAT\_internal\*"; DestDir: "{app}\_internal"; Excludes: "*.debug.pak,*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "C:\ADIAT\automated-drone-image-analysis-tool\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\ADIAT"; Filename: "{app}\ADIAT.exe"; IconFilename: "{app}\_internal\ADIAT.ico"
