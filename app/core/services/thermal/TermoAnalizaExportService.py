@@ -12,10 +12,13 @@ from core.services.thermal.ThermalParserService import ThermalParserService
 from core.services.thermal.thermalParserServices.AutelRawThermalParserService import (
     AutelRawThermalParser,
 )
+from core.services.thermal.thermalParserServices.DjiThermalParserService import (
+    DjiThermalParserService,
+)
 
 
 class TermoAnalizaExportService:
-    """Generuje raporty TermoAnaliza (CSV, KML, PNG) dla zdjęć termowizyjnych Autel.
+    """Generuje raporty TermoAnaliza (CSV, KML, PNG) dla zdjęć termowizyjnych Autel i DJI.
 
     Odwzorowuje algorytm detekcji anomalii lokalnego kontrastu termicznego (61x61),
     rzutowania na ziemię z uwzględnieniem dalmierza LRF i kątów gimbala oraz
@@ -131,15 +134,191 @@ class TermoAnalizaExportService:
         return False
 
     @classmethod
+    def is_dji_image(cls, file_path):
+        """Sprawdza na podstawie EXIF/XMP czy plik pochodzi z kamery termowizyjnej DJI."""
+        try:
+            with open(file_path, 'rb') as fh:
+                head = fh.read(65536)
+            if b'drone-dji:' in head or b'http://www.dji.com/drone-dji/' in head:
+                return True
+        except Exception:
+            pass
+
+        try:
+            exif_dict = piexif.load(str(file_path))
+            zeroth = exif_dict.get('0th', {})
+            make_raw = zeroth.get(piexif.ImageIFD.Make, b'')
+            model_raw = zeroth.get(piexif.ImageIFD.Model, b'')
+            make = (
+                make_raw.decode('utf-8', 'ignore').strip().rstrip('\x00')
+                if isinstance(make_raw, bytes)
+                else str(make_raw or '')
+            )
+            model = (
+                model_raw.decode('utf-8', 'ignore').strip().rstrip('\x00')
+                if isinstance(model_raw, bytes)
+                else str(model_raw or '')
+            )
+            _, platform = ThermalParserService()._get_model_and_platform({'Make': make, 'Model': model})
+            if platform == 'DJI':
+                return True
+        except Exception:
+            pass
+        return False
+
+    @classmethod
+    def _wyciagnij_meta(cls, path, data_bytes):
+        """Odczytuje pozycję GPS, wysokość AGL, kąty gimbala i parametry optyki z EXIF/XMP."""
+        meta = {
+            'lat': None,
+            'lon': None,
+            'alt': None,
+            'yaw': 0.0,
+            'pitch': -90.0,
+            'lrf': None,
+            'agl': None,
+            'f': cls.DEFAULT_FOCAL_MM,
+            'sens': cls.DEFAULT_SENSOR_MM,
+            'model': '',
+        }
+
+        try:
+            exif_all = piexif.load(str(path))
+            ex = exif_all.get('GPS', {})
+            if piexif.GPSIFD.GPSLatitude in ex and piexif.GPSIFD.GPSLongitude in ex:
+                meta['lat'] = cls._dms_to_deg(
+                    ex[piexif.GPSIFD.GPSLatitude],
+                    ex.get(piexif.GPSIFD.GPSLatitudeRef, b'N'),
+                )
+                meta['lon'] = cls._dms_to_deg(
+                    ex[piexif.GPSIFD.GPSLongitude],
+                    ex.get(piexif.GPSIFD.GPSLongitudeRef, b'E'),
+                )
+            if piexif.GPSIFD.GPSAltitude in ex:
+                a = ex[piexif.GPSIFD.GPSAltitude]
+                meta['alt'] = a[0] / a[1]
+            model_raw = exif_all.get('0th', {}).get(piexif.ImageIFD.Model, b'')
+            if model_raw:
+                meta['model'] = (
+                    model_raw.decode('utf-8', 'ignore').strip().rstrip('\x00')
+                    if isinstance(model_raw, bytes)
+                    else str(model_raw)
+                )
+        except Exception:
+            pass
+
+        m = re.search(rb'<x:xmpmeta.*?</x:xmpmeta>', data_bytes, re.S)
+        if m:
+            x = m.group(0).decode('utf-8', 'ignore')
+
+            def getter(k):
+                return re.search(rf'{k}="([^"]+)"', x) or re.search(rf'<{k}>([^<]+)</{k}>', x)
+
+            for k, dst in (
+                ('Camera:Yaw', 'yaw'),
+                ('Camera:Pitch', 'pitch'),
+                ('Camera:LRFTargetDistance', 'lrf'),
+                ('Camera:PerspectiveFocalLength', 'f'),
+                ('Camera:AboveGroundAltitude', 'agl'),
+                ('drone-dji:GimbalYawDegree', 'yaw'),
+                ('drone-dji:GimbalPitchDegree', 'pitch'),
+                ('drone-dji:LRFTargetDistance', 'lrf'),
+                ('drone-dji:RelativeAltitude', 'agl'),
+            ):
+                r = getter(k)
+                if r:
+                    try:
+                        meta[dst] = float(r.group(1))
+                    except ValueError:
+                        pass
+
+            # Fallback GPS z XMP (częste w plikach DJI R-JPEG)
+            if meta['lat'] is None or meta['lon'] is None:
+                for lat_k, lon_k in (('drone-dji:GpsLatitude', 'drone-dji:GpsLongitude'),):
+                    rlat = getter(lat_k)
+                    rlon = getter(lon_k)
+                    if rlat and rlon:
+                        try:
+                            meta['lat'] = float(rlat.group(1))
+                            meta['lon'] = float(rlon.group(1))
+                        except ValueError:
+                            pass
+
+            pp = getter('Camera:PrincipalPoint')
+            if pp:
+                try:
+                    px, py = [float(v) for v in pp.group(1).split(',')]
+                    if px > 0 and py > 0:
+                        meta['sens'] = (px * 2.0, py * 2.0)
+                except ValueError:
+                    pass
+
+            if not meta['model']:
+                rmod = getter('tiff:Model')
+                if rmod:
+                    meta['model'] = rmod.group(1).strip()
+
+        return meta
+
+    @classmethod
+    def _czytaj_dji(cls, path, data_bytes):
+        """Odczytuje macierz temperatur [°C] oraz metadane ze zdjęcia DJI R-JPEG (w tym M4T 1280x1024)."""
+        p = Path(path)
+        meta = cls._wyciagnij_meta(p, data_bytes)
+        model_up = meta.get('model', '').upper()
+        m2ea_mode = model_up in (
+            'MAVIC2-ENTERPRISE-ADVANCED', 'ZH20N', 'M3T', 'M30T', 'H30T', 'M3TD', 'M4T', 'M4TD'
+        ) or model_up.startswith('M4T')
+        if model_up in ('M4T', 'M4TD', 'M30T', 'H30T', 'ZH20N') and meta['f'] == cls.DEFAULT_FOCAL_MM:
+            meta['f'] = 13.0
+
+        try:
+            with Image.open(p) as im:
+                img_size = im.size  # (width, height)
+        except Exception:
+            img_size = cls.DEFAULT_SIZE
+
+        kandydaci = []
+        for s in (img_size, cls.DEFAULT_SIZE):
+            if s not in kandydaci:
+                kandydaci.append(s)
+
+        try:
+            parser = DjiThermalParserService(dtype=np.float64)
+        except Exception:
+            return None
+
+        temps = None
+        for w_try, h_try in kandydaci:
+            try:
+                # DjiThermalParserService obsługuje float32 / int16 — konwertujemy wynik do float64
+                parser_f32 = parser if parser._dtype == np.float32 else DjiThermalParserService(dtype=np.float32)
+                arr = parser_f32.temperatures(
+                    filepath_image=str(p),
+                    image_height=int(h_try),
+                    image_width=int(w_try),
+                    m2ea_mode=m2ea_mode,
+                )
+                if arr is not None:
+                    temps = arr.astype(np.float64)
+                    break
+            except Exception:
+                continue
+
+        if temps is None:
+            return None
+        return temps, meta
+
+    @classmethod
     def czytaj(cls, path, size=DEFAULT_SIZE):
-        """Wczytuje macierz temperatur [°C] oraz metadane orientacji i GPS z pliku Autel.
+        """Wczytuje macierz temperatur [°C] oraz metadane orientacji i GPS z pliku Autel lub DJI.
 
         Args:
             path (str | Path): Ścieżka do pliku JPG.
-            size (tuple[int, int]): Wymiary macierzy termicznej (szerokość, wysokość).
+            size (tuple[int, int]): Wymiary macierzy termicznej (szerokość, wysokość) dla plików Autel.
 
         Returns:
-            tuple[np.ndarray, dict] | None: Para (macierz_T, meta) lub None gdy plik nie zawiera bloku IR.
+            tuple[np.ndarray, dict] | None: Para (macierz_T, meta) lub None gdy plik nie zawiera danych IR.
         """
         w, h = size
         need = w * h * 2
@@ -148,6 +327,9 @@ class TermoAnalizaExportService:
             return None
 
         d = p.read_bytes()
+        if cls.is_dji_image(p) and not cls.is_autel_image(p):
+            return cls._czytaj_dji(p, d)
+
         temps = None
         if len(d) >= need + 1000:
             raw = np.frombuffer(d[-need:], '<u2').reshape(h, w)
@@ -163,65 +345,7 @@ class TermoAnalizaExportService:
             except Exception:
                 return None
 
-        meta = {
-            'lat': None,
-            'lon': None,
-            'alt': None,
-            'yaw': 0.0,
-            'pitch': -90.0,
-            'lrf': None,
-            'agl': None,
-            'f': cls.DEFAULT_FOCAL_MM,
-            'sens': cls.DEFAULT_SENSOR_MM,
-        }
-
-        try:
-            ex = piexif.load(str(p)).get('GPS', {})
-            if piexif.GPSIFD.GPSLatitude in ex and piexif.GPSIFD.GPSLongitude in ex:
-                meta['lat'] = cls._dms_to_deg(
-                    ex[piexif.GPSIFD.GPSLatitude],
-                    ex.get(piexif.GPSIFD.GPSLatitudeRef, b'N'),
-                )
-                meta['lon'] = cls._dms_to_deg(
-                    ex[piexif.GPSIFD.GPSLongitude],
-                    ex.get(piexif.GPSIFD.GPSLongitudeRef, b'E'),
-                )
-            if piexif.GPSIFD.GPSAltitude in ex:
-                a = ex[piexif.GPSIFD.GPSAltitude]
-                meta['alt'] = a[0] / a[1]
-        except Exception:
-            pass
-
-        m = re.search(rb'<x:xmpmeta.*?</x:xmpmeta>', d, re.S)
-        if m:
-            x = m.group(0).decode('utf-8', 'ignore')
-
-            def getter(k):
-                return re.search(rf'{k}="([^"]+)"', x) or re.search(rf'<{k}>([^<]+)</{k}>', x)
-
-            for k, dst in (
-                ('Camera:Yaw', 'yaw'),
-                ('Camera:Pitch', 'pitch'),
-                ('Camera:LRFTargetDistance', 'lrf'),
-                ('Camera:PerspectiveFocalLength', 'f'),
-                ('Camera:AboveGroundAltitude', 'agl'),
-                ('drone-dji:RelativeAltitude', 'agl'),
-            ):
-                r = getter(k)
-                if r:
-                    try:
-                        meta[dst] = float(r.group(1))
-                    except ValueError:
-                        pass
-            pp = getter('Camera:PrincipalPoint')
-            if pp:
-                try:
-                    px, py = [float(v) for v in pp.group(1).split(',')]
-                    if px > 0 and py > 0:
-                        meta['sens'] = (px * 2.0, py * 2.0)
-                except ValueError:
-                    pass
-
+        meta = cls._wyciagnij_meta(p, d)
         return temps, meta
 
     @staticmethod
@@ -561,32 +685,32 @@ class TermoAnalizaExportService:
             dict: Podsumowanie eksportu ('processed', 'skipped', 'hits', 'clusters', 'output_dir').
         """
         out_path = Path(output_dir)
-        autel_files = []
-        skipped_non_autel = 0
+        supported_files = []
+        skipped_unsupported = 0
 
         for fp in sorted(file_paths, key=lambda x: Path(x).name.upper()):
             p = Path(fp)
             if not p.is_file():
                 continue
-            if self.is_autel_image(p):
-                autel_files.append(p)
+            if self.is_autel_image(p) or self.is_dji_image(p):
+                supported_files.append(p)
             else:
-                skipped_non_autel += 1
+                skipped_unsupported += 1
 
-        if skipped_non_autel > 0:
-            msg = f"TermoAnaliza: pominięto {skipped_non_autel} zdjęć innych producentów niż Autel."
+        if skipped_unsupported > 0:
+            msg = f"TermoAnaliza: pominięto {skipped_unsupported} zdjęć bez obsługiwanych danych termowizyjnych (Autel/DJI)."
             self.logger.info(msg)
             if msg_callback:
                 msg_callback(msg)
 
-        if not autel_files:
-            msg = "TermoAnaliza: brak zdjęć termowizyjnych Autel do eksportu CSV/KML."
+        if not supported_files:
+            msg = "TermoAnaliza: brak zdjęć termowizyjnych Autel/DJI do eksportu CSV/KML."
             self.logger.info(msg)
             if msg_callback:
                 msg_callback(msg)
             return {
                 'processed': 0,
-                'skipped': skipped_non_autel,
+                'skipped': skipped_unsupported,
                 'hits': 0,
                 'clusters': 0,
                 'output_dir': str(out_path),
@@ -596,10 +720,10 @@ class TermoAnalizaExportService:
         wiersze = []
         processed = 0
 
-        for p in autel_files:
+        for p in supported_files:
             res = self.czytaj(p)
             if res is None:
-                self.logger.warning(f"TermoAnaliza: brak bloku termicznego 640x512 w pliku {p.name}")
+                self.logger.warning(f"TermoAnaliza: brak danych termicznych w pliku {p.name}")
                 continue
             temps, meta = res
             processed += 1
@@ -624,7 +748,7 @@ class TermoAnalizaExportService:
         slabe = sum(1 for g in punkty if g['slaby'])
         summary_msg = (
             f"TermoAnaliza: zapisano raporty w {out_path} "
-            f"(zdjęć Autel: {processed}, trafień: {len(wiersze)}, "
+            f"(zdjęć: {processed}, trafień: {len(wiersze)}, "
             f"miejsc mocnych: {mocne}, do sprawdzenia: {slabe})."
         )
         self.logger.info(summary_msg)
@@ -633,7 +757,7 @@ class TermoAnalizaExportService:
 
         return {
             'processed': processed,
-            'skipped': skipped_non_autel,
+            'skipped': skipped_unsupported,
             'hits': len(wiersze),
             'clusters': len(punkty),
             'output_dir': str(out_path),
