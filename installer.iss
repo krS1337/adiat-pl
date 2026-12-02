@@ -1,8 +1,8 @@
 [Setup]
 AppId={{8A9D5F42-6C1E-4B9E-9F3A-2E7B1C8D4A10}
 AppName=ADIAT
-AppVersion=2.1.5
-AppVerName=ADIAT 2.1.5 (PL - DronSztab)
+AppVersion=2.1.6
+AppVerName=ADIAT 2.1.6 (PL - DronSztab)
 AppPublisher=TEXSAR, Inc.
 AppPublisherURL=https://www.texsar.org/
 DefaultDirName={autopf}\ADIAT
@@ -11,10 +11,10 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=C:\ADIAT
-OutputBaseFilename=adiatSetup_2.1.5_PL
+OutputBaseFilename=adiatSetup_2.1.6_PL
 SetupIconFile=C:\ADIAT\automated-drone-image-analysis-tool\resources\icons\ADIAT.ico
 UninstallDisplayIcon={app}\ADIAT.exe
-UninstallDisplayName=ADIAT 2.1.5 (PL)
+UninstallDisplayName=ADIAT 2.1.6 (PL)
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 Compression=lzma2/fast

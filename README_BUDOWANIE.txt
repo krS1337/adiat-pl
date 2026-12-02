@@ -1,4 +1,4 @@
-ADIAT PL 2.1.5 — Instrukcja budowania ze źródeł (Windows)
+ADIAT PL 2.1.6 — Instrukcja budowania ze źródeł (Windows)
 ==========================================================
 
 Licencja: GNU General Public License v3 (GPL v3) — patrz plik LICENSE.
@@ -26,7 +26,7 @@ Budowanie krok po kroku
 4. Zbuduj pakiet wykonywalny (dist\ADIAT\ADIAT.exe):
    .\.venv\Scripts\python.exe -m PyInstaller --noconfirm app.spec
 
-5. (Opcjonalnie) Zbuduj instalator Windows (adiatSetup_2.1.5_PL.exe):
+5. (Opcjonalnie) Zbuduj instalator Windows (adiatSetup_2.1.6_PL.exe):
    Uruchom Inno Setup Compiler na pliku installer.iss:
    & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer.iss
 
